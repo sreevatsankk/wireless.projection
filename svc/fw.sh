@@ -22,6 +22,7 @@ D=${0%/*}/..
 # EWF_ROOT is only set by tests/ewf_fw_test.sh
 SVC=$EWF_ROOT/system/framework/services.odex
 CONF=$EWF_ROOT/data/misc/wifi/softap.conf
+PN=$EWF_ROOT/data/nemesis/epp/state/projection_net
 SPLIT=0
 [ -f "$SVC" ] && ! grep -q ConnectivitySSID "$SVC" 2>/dev/null && SPLIT=1
 TCP4="5000:5001 5020 5353 6000:6003 6011 6020 6030 7000 40515"
@@ -114,6 +115,7 @@ apon() { # once per boot, once Android answers; takes effect at the next boot
 apsync() { # the projection network the phone is told = the hotspot's, where that is what goes on the air
     local m r
     [ $SPLIT = 1 ] || return 0
+    case $(cat "$PN" 2>/dev/null) in external*) return 0 ;; esac # projection.carplay-aa's extnet has it
     m=$(md5 "$CONF" 2>/dev/null) || return 0
     [ "$m" = "$SYNCED" ] && return 0
     r=$(nemap sync) || return 1

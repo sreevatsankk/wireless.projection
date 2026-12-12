@@ -1,6 +1,6 @@
 /*
  * EWF's root helper for the projection access point (#143). svc/fw.sh runs it the way am and settings run:
- *   CLASSPATH=<package>/bin/nemap.jar app_process /system/bin NemAp sync|up
+ *   CLASSPATH=<package>/bin/nemap.jar app_process /system/bin NemAp sync|up|extsync <file>
  * It calls the system Wi-Fi service directly, by reflection, so it needs no SDK and is the same on every image.
  * Build: native/build.sh (writes bin/nemap.jar).
  *
@@ -12,6 +12,8 @@
  *   sync  makes the projection network the hotspot's (only run on those images; the hotspot is left as the
  *         owner set it)
  *   up    starts the projection AP when it is off and client Wi-Fi is off (a shutdown saved it as off)
+ *   extsync  makes the projection network the external USB hotspot's, from an ssid=/psk= file written by
+ *            projection.carplay-aa's svc/extnet.sh (option A for external adapters)
  * Prints one line when it changed something, nothing otherwise. Exit 1 if the Wi-Fi service fails.
  */
 import java.lang.reflect.Method;
@@ -37,8 +39,10 @@ public final class NemAp {
                 sync();
             else if (cmd.equals("up"))
                 up();
+            else if (cmd.equals("extsync"))
+                extsync(a.length > 1 ? a[1] : "/data/nemesis/epp/state/ext-ap.conf");
             else {
-                System.err.println("usage: NemAp sync|up");
+                System.err.println("usage: NemAp sync|up|extsync <file>");
                 System.exit(2);
             }
         } catch (Throwable t) {
@@ -72,6 +76,47 @@ public final class NemAp {
         conf.getField("ConnectivityPSK").set(c, psk);
         call("setWifiApConfiguration", new Class<?>[] {conf}, c);
         System.out.println("projection network set to the hotspot's (" + ssid + ")");
+    }
+
+    /** ssid= and psk= from the external hotspot's config, or null when it is not a WPA2 network. */
+    static String[] extConfig(String path) throws Exception {
+        String ssid = null, psk = null;
+        java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(path));
+        try {
+            for (String l; (l = r.readLine()) != null;) {
+                int i = l.indexOf('=');
+                if (i <= 0) continue;
+                String k = l.substring(0, i).trim(), v = l.substring(i + 1).trim();
+                if (k.equals("ssid")) ssid = v;
+                else if (k.equals("psk")) psk = v;
+            }
+        } finally {
+            r.close();
+        }
+        if (ssid == null || ssid.length() == 0 || psk == null || psk.length() < 8) return null;
+        return new String[] {ssid, psk};
+    }
+
+    static void extsync(String path) throws Exception {
+        String[] e = extConfig(path);
+        if (e == null)
+            throw new IllegalArgumentException("no WPA2 ssid/psk in " + path);
+        Object c = call("getWifiApConfiguration", new Class<?>[0]);
+        if (c == null)
+            throw new IllegalStateException("no AP configuration");
+        BitSet km = (BitSet) get(c, "allowedKeyManagement");
+        if (e[0].equals(get(c, "ConnectivitySSID")) && e[1].equals(get(c, "ConnectivityPSK"))
+                && km != null && km.get(WPA2_PSK))
+            return;
+        conf.getField("ConnectivitySSID").set(c, e[0]);
+        conf.getField("ConnectivityPSK").set(c, e[1]);
+        if (km == null) {
+            km = new BitSet();
+            conf.getField("allowedKeyManagement").set(c, km);
+        }
+        km.set(WPA2_PSK);
+        call("setWifiApConfiguration", new Class<?>[] {conf}, c);
+        System.out.println("projection network set to the external hotspot's (" + e[0] + ")");
     }
 
     static void up() throws Exception {
