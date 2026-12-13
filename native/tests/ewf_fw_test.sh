@@ -47,6 +47,12 @@ check "Hyundai/Kia main image: the projection network is synced (#143)" 'grep -q
 rm -f "$W/nemap.log"
 $SH "$FW" once > /dev/null
 check "wifi_ap_on already 1: the AP is left to WifiService" '! grep -q "^up " "$W/nemap.log"'
+mkdir -p "$EWF_ROOT/data/nemesis/epp/state"
+echo "external rtwlan0 HKG_USB_Hotspot" > "$EWF_ROOT/data/nemesis/epp/state/projection_net"
+rm -f "$W/nemap.log"
+$SH "$FW" once > /dev/null
+check "external adapter selected: native sync does not overwrite it" '[ ! -e "$W/nemap.log" ]'
+rm -f "$EWF_ROOT/data/nemesis/epp/state/projection_net"
 echo "dex ConnectivitySSID" > "$EWF_ROOT/system/framework/services.odex"
 rm -f "$W/nemap.log"
 $SH "$FW" once > /dev/null

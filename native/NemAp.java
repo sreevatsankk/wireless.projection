@@ -1,6 +1,6 @@
 /*
  * EWF's root helper for the projection access point (#143). svc/fw.sh runs it the way am and settings run:
- *   CLASSPATH=<package>/bin/nemap.jar app_process /system/bin NemAp sync|up
+ *   CLASSPATH=<package>/bin/nemap.jar app_process /system/bin NemAp sync|up|extsync <file>
  * It calls the system Wi-Fi service directly, by reflection, so it needs no SDK and is the same on every image.
  * Build: native/build.sh (writes bin/nemap.jar).
  *
@@ -12,6 +12,10 @@
  *   sync  makes the projection network the hotspot's (only run on those images; the hotspot is left as the
  *         owner set it)
  *   up    starts the projection AP when it is off and client Wi-Fi is off (a shutdown saved it as off)
+ *   extsync  makes the projection network the external USB hotspot's, from an ssid=/psk= file written by
+ *            projection.carplay-aa's svc/extnet.sh (option A for external adapters), and updates the
+ *            projection entry in softap.conf when the vendor store keeps two networks there
+ *   native   puts the hotspot's network back in both places (used when external mode ends)
  * Prints one line when it changed something, nothing otherwise. Exit 1 if the Wi-Fi service fails.
  */
 import java.lang.reflect.Method;
@@ -20,6 +24,7 @@ import java.util.BitSet;
 public final class NemAp {
     static final int WIFI_DISABLED = 1, AP_DISABLED = 11, AP_FAILED = 14;
     static final int WPA2_PSK = 4; // WifiConfiguration.KeyMgmt
+    static final String SOFTAP = "/data/misc/wifi/softap.conf";
     static Class<?> iface, conf;
     static Object wifi;
 
@@ -37,8 +42,12 @@ public final class NemAp {
                 sync();
             else if (cmd.equals("up"))
                 up();
+            else if (cmd.equals("extsync"))
+                extsync(a.length > 1 ? a[1] : "/data/nemesis/epp/state/ext-ap.conf");
+            else if (cmd.equals("native"))
+                restore();
             else {
-                System.err.println("usage: NemAp sync|up");
+                System.err.println("usage: NemAp sync|up|extsync <file>|native");
                 System.exit(2);
             }
         } catch (Throwable t) {
@@ -72,6 +81,109 @@ public final class NemAp {
         conf.getField("ConnectivityPSK").set(c, psk);
         call("setWifiApConfiguration", new Class<?>[] {conf}, c);
         System.out.println("projection network set to the hotspot's (" + ssid + ")");
+    }
+
+    /** ssid= and psk= from the external hotspot's config, or null when it is not a WPA2 network. */
+    static String[] extConfig(String path) throws Exception {
+        String ssid = null, psk = null;
+        java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(path));
+        try {
+            for (String l; (l = r.readLine()) != null;) {
+                int i = l.indexOf('=');
+                if (i <= 0) continue;
+                String k = l.substring(0, i).trim(), v = l.substring(i + 1);
+                if (v.length() >= 2 && ((v.charAt(0) == '"' && v.charAt(v.length() - 1) == '"')
+                        || (v.charAt(0) == '\'' && v.charAt(v.length() - 1) == '\'')))
+                    v = v.substring(1, v.length() - 1);
+                if (k.equals("ssid")) ssid = v;
+                else if (k.equals("psk")) psk = v;
+            }
+        } finally {
+            r.close();
+        }
+        if (ssid == null || ssid.length() == 0 || psk == null || psk.length() < 8) return null;
+        return new String[] {ssid, psk};
+    }
+
+    static void extsync(String path) throws Exception {
+        String[] e = extConfig(path);
+        if (e == null)
+            throw new IllegalArgumentException("no WPA2 ssid/psk in " + path);
+        Object c = call("getWifiApConfiguration", new Class<?>[0]);
+        if (c == null)
+            throw new IllegalStateException("no AP configuration");
+        boolean cfg = !(e[0].equals(get(c, "ConnectivitySSID")) && e[1].equals(get(c, "ConnectivityPSK")));
+        if (cfg) {
+            java.io.File sf = new java.io.File(SOFTAP);
+            long before = sf.lastModified(), size = sf.length();
+            conf.getField("ConnectivitySSID").set(c, e[0]);
+            conf.getField("ConnectivityPSK").set(c, e[1]);
+            call("setWifiApConfiguration", new Class<?>[] {conf}, c);
+            waitFor(before, size, 3000); // the store writes softap.conf asynchronously
+        }
+        boolean soft = false;
+        try {
+            java.io.File f = new java.io.File(SOFTAP);
+            if (SoftapEntry.set(f, 1, e[0], e[1])) {
+                soft = true;
+                for (int i = 0; i < 5 && !SoftapEntry.matches(f, 1, e[0], e[1]); i++) {
+                    Thread.sleep(100);
+                    if (SoftapEntry.set(f, 1, e[0], e[1])) soft = true;
+                }
+            }
+        } catch (Exception x) {
+            System.err.println("NemAp extsync softap: " + x);
+        }
+        if (cfg)
+            System.out.println("projection network set to the external hotspot's (" + e[0] + ")");
+        if (soft)
+            System.out.println("projection softap entry set to the external hotspot's (" + e[0] + ")");
+    }
+
+    static void restore() throws Exception {
+        Object c = call("getWifiApConfiguration", new Class<?>[0]);
+        if (c == null) return;
+        String ssid = (String) get(c, "SSID"), psk = (String) get(c, "preSharedKey");
+        BitSet km = (BitSet) get(c, "allowedKeyManagement");
+        boolean ok = ssid != null && ssid.length() > 0 && psk != null && psk.length() >= 8
+                && km != null && km.get(WPA2_PSK);
+        boolean changed = false;
+        if (ok) {
+            if (!ssid.equals(get(c, "ConnectivitySSID")) || !psk.equals(get(c, "ConnectivityPSK"))) {
+                java.io.File sf = new java.io.File(SOFTAP);
+                long before = sf.lastModified(), size = sf.length();
+                conf.getField("ConnectivitySSID").set(c, ssid);
+                conf.getField("ConnectivityPSK").set(c, psk);
+                call("setWifiApConfiguration", new Class<?>[] {conf}, c);
+                waitFor(before, size, 3000);
+                changed = true;
+            }
+        } else {
+            String cs = (String) get(c, "ConnectivitySSID"), cp = (String) get(c, "ConnectivityPSK");
+            if ((cs != null && cs.length() > 0) || (cp != null && cp.length() > 0)) {
+                java.io.File sf = new java.io.File(SOFTAP);
+                long before = sf.lastModified(), size = sf.length();
+                conf.getField("ConnectivitySSID").set(c, null);
+                conf.getField("ConnectivityPSK").set(c, null);
+                call("setWifiApConfiguration", new Class<?>[] {conf}, c);
+                waitFor(before, size, 3000);
+                changed = true;
+            }
+        }
+        if (changed)
+            System.out.println(ok ? "projection network set to the hotspot's"
+                    : "projection network cleared");
+        if (SoftapEntry.copy(new java.io.File(SOFTAP), 0, 1))
+            System.out.println("projection softap entry set to the hotspot's");
+    }
+
+    static void waitFor(long mtime, long size, long ms) throws InterruptedException {
+        long end = System.currentTimeMillis() + ms;
+        java.io.File f = new java.io.File(SOFTAP);
+        while (System.currentTimeMillis() < end) {
+            if (f.lastModified() != mtime || f.length() != size) return;
+            Thread.sleep(50);
+        }
     }
 
     static void up() throws Exception {
