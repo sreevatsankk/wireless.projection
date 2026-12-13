@@ -3,8 +3,8 @@ version=1.2
 id=wireless.projection
 name=Enable Wireless Features
 type=application
-package-version=2.0.6
-changelog="External USB hotspot projection credentials"
+package-version=2.0.7
+changelog="External hotspot projection and softap entry"
 short-desc="Enables built-in WiFi and OEM wireless Android Auto."
 os=any
 models=any
@@ -14,7 +14,8 @@ preuninstall=scripts/preun.sh
 
 ; opens the CarPlay and Android Auto ports on the hotspot where the stock firewall doesn't (#126), and TCP 5555
 ; while Wireless ADB is on (#137); keeps the projection AP up and its network the one on the air (#143).
-; bin/nemap.jar extsync is called by projection.carplay-aa's extnet service for external USB Wi-Fi adapters.
+; bin/nemap.jar extsync is called by projection.carplay-aa's extnet service for external USB Wi-Fi adapters;
+; it also updates the projection entry in softap.conf when the vendor store keeps two networks there.
 [service.0]
 name=fw
 kind=sh

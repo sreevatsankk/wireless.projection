@@ -13,7 +13,8 @@
  *         owner set it)
  *   up    starts the projection AP when it is off and client Wi-Fi is off (a shutdown saved it as off)
  *   extsync  makes the projection network the external USB hotspot's, from an ssid=/psk= file written by
- *            projection.carplay-aa's svc/extnet.sh (option A for external adapters)
+ *            projection.carplay-aa's svc/extnet.sh (option A for external adapters), and updates the
+ *            projection entry in softap.conf when the vendor store keeps two networks there
  * Prints one line when it changed something, nothing otherwise. Exit 1 if the Wi-Fi service fails.
  */
 import java.lang.reflect.Method;
@@ -22,6 +23,7 @@ import java.util.BitSet;
 public final class NemAp {
     static final int WIFI_DISABLED = 1, AP_DISABLED = 11, AP_FAILED = 14;
     static final int WPA2_PSK = 4; // WifiConfiguration.KeyMgmt
+    static final String SOFTAP = "/data/misc/wifi/softap.conf";
     static Class<?> iface, conf;
     static Object wifi;
 
@@ -105,18 +107,28 @@ public final class NemAp {
         if (c == null)
             throw new IllegalStateException("no AP configuration");
         BitSet km = (BitSet) get(c, "allowedKeyManagement");
-        if (e[0].equals(get(c, "ConnectivitySSID")) && e[1].equals(get(c, "ConnectivityPSK"))
-                && km != null && km.get(WPA2_PSK))
-            return;
-        conf.getField("ConnectivitySSID").set(c, e[0]);
-        conf.getField("ConnectivityPSK").set(c, e[1]);
-        if (km == null) {
-            km = new BitSet();
-            conf.getField("allowedKeyManagement").set(c, km);
+        boolean cfg = !(e[0].equals(get(c, "ConnectivitySSID")) && e[1].equals(get(c, "ConnectivityPSK"))
+                && km != null && km.get(WPA2_PSK));
+        if (cfg) {
+            conf.getField("ConnectivitySSID").set(c, e[0]);
+            conf.getField("ConnectivityPSK").set(c, e[1]);
+            if (km == null) {
+                km = new BitSet();
+                conf.getField("allowedKeyManagement").set(c, km);
+            }
+            km.set(WPA2_PSK);
+            call("setWifiApConfiguration", new Class<?>[] {conf}, c);
         }
-        km.set(WPA2_PSK);
-        call("setWifiApConfiguration", new Class<?>[] {conf}, c);
-        System.out.println("projection network set to the external hotspot's (" + e[0] + ")");
+        boolean soft = false;
+        try {
+            soft = SoftapEntry.set(new java.io.File(SOFTAP), 1, e[0], e[1]);
+        } catch (Exception x) {
+            System.err.println("NemAp extsync softap: " + x);
+        }
+        if (cfg)
+            System.out.println("projection network set to the external hotspot's (" + e[0] + ")");
+        if (soft)
+            System.out.println("projection softap entry set to the external hotspot's (" + e[0] + ")");
     }
 
     static void up() throws Exception {
