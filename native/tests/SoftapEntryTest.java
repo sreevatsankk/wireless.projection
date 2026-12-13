@@ -14,18 +14,36 @@ public final class SoftapEntryTest {
         check(s.contains("OWNER") && s.contains("ownerpass"), "entry 0 kept");
         check(s.contains("EXT") && s.contains("extpass12"), "entry 1 replaced");
         check(!s.contains("OLD") && !s.contains("oldpass"), "old entry 1 gone");
+        check(SoftapEntry.matches(f, 1, "EXT", "extpass12"), "entry 1 matches");
         check(!SoftapEntry.set(f, 1, "EXT", "extpass12"), "idempotent");
+        check(SoftapEntry.copy(f, 0, 1), "entry 1 copied from entry 0");
+        s = new String(read(f), "ISO-8859-1");
+        check(s.contains("OWNER") && s.contains("ownerpass") && !s.contains("EXT"), "entry 1 is the hotspot's");
+        check(!SoftapEntry.copy(f, 0, 1), "copy is idempotent");
 
         write(f, one("OWNER", "ownerpass"));
+        byte[] before = read(f);
         check(!SoftapEntry.set(f, 1, "EXT", "extpass12"), "one entry is left alone");
+        check(java.util.Arrays.equals(before, read(f)), "one entry file is unchanged");
 
         byte[] old = conf("OWNER", "ownerpass", "OLD", "oldpass");
         old[1] = 1; // version 1, a different body
         write(f, old);
+        before = read(f);
         check(!SoftapEntry.set(f, 1, "EXT", "extpass12"), "version 1 is left alone");
+        check(java.util.Arrays.equals(before, read(f)), "version 1 file is unchanged");
 
         write(f, new byte[] {0, 2, 0, 9, 'A'});
+        before = read(f);
         check(!SoftapEntry.set(f, 1, "EXT", "extpass12"), "truncated file is left alone");
+        check(java.util.Arrays.equals(before, read(f)), "truncated file is unchanged");
+
+        byte[] trailing = conf("OWNER", "ownerpass", "OLD", "oldpass");
+        byte[] more = java.util.Arrays.copyOf(trailing, trailing.length + 1);
+        write(f, more);
+        before = read(f);
+        check(!SoftapEntry.set(f, 1, "EXT", "extpass12"), "trailing byte is left alone");
+        check(java.util.Arrays.equals(before, read(f)), "trailing byte file is unchanged");
 
         System.out.println("softap_test: PASS");
     }
