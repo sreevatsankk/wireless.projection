@@ -6,7 +6,9 @@
  *
  * The layout is inferred from the unit's file. set(), copy() and matches() return false on any
  * other version, a short file, a bad length, or a missing entry, so images with a different body
- * keep the normal WifiManager path. Writes go through the existing inode so owner, mode and the
+ * keep the normal WifiManager path. The stock WifiApConfigStore of all 14 Gen5W builds checked (2026-12)
+ * writes one record instead (writeInt(3), SSID, ConnectivitySSID, auth, PSKs...), which
+ * parse() turns down, so there extsync relies on setWifiApConfiguration alone. Writes go through the existing inode so owner, mode and the
  * SELinux label stay as WifiApConfigStore left them.
  */
 import java.io.ByteArrayOutputStream;
