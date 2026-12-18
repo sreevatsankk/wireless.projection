@@ -52,7 +52,15 @@ echo "external rtwlan0 HKG_USB_Hotspot" > "$EWF_ROOT/data/nemesis/epp/state/proj
 rm -f "$W/nemap.log"
 $SH "$FW" once > /dev/null
 check "external adapter selected: native sync does not overwrite it" '[ ! -e "$W/nemap.log" ]'
+echo "external-unavailable config" > "$EWF_ROOT/data/nemesis/epp/state/projection_net"
+native_before=$(cat "$EWF_ROOT/data/misc/wifi/softap.conf")
+rm -f "$W/nemap.log"
+$SH "$FW" once > /dev/null
+check "external unavailable: native sync skipped and credentials unchanged" '[ ! -e "$W/nemap.log" ] && [ "$(cat "$EWF_ROOT/data/misc/wifi/softap.conf")" = "$native_before" ]'
 rm -f "$EWF_ROOT/data/nemesis/epp/state/projection_net"
+rm -f "$W/nemap.log"
+$SH "$FW" once > /dev/null
+check "missing external marker: normal native sync still runs" 'grep -q "^sync " "$W/nemap.log"'
 echo "dex ConnectivitySSID" > "$EWF_ROOT/system/framework/services.odex"
 rm -f "$W/nemap.log"
 $SH "$FW" once > /dev/null
