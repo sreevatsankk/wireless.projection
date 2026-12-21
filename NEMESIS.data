@@ -72,6 +72,22 @@ source=files/permissions/com.hkmc.software.wifi.module.xml
 target=/system/etc/permissions/com.hkmc.software.wifihotspot.xml
 source=files/permissions/com.hkmc.software.wifihotspot.xml
 
+; the hotspot on 192.168.3.0/24, not 192.168.0.0/24: some cars have that on a wired link of their own (Ioniq 5 USA:
+; eth0), which then takes the hotspot's DHCP replies and wireless Android Auto never connects (see bin/lp-subnet)
+[patch.9]
+target=/system/framework/framework.odex
+engine=exec
+tool=bin/lp-subnet
+args=ap
+optional=1
+
+[patch.10]
+target=/system/framework/services.odex
+engine=exec
+tool=bin/lp-subnet
+args=dhcp
+optional=1
+
 [prop.1]
 key=persist.ium.support
 value=carplay

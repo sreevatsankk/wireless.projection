@@ -14,6 +14,8 @@
 # hotspot's, checked whenever the AP configuration file changes (#143).
 # While Wireless ADB is on, the chain also accepts TCP 5555 on wlan0 from anywhere (a car on a home network
 # as a Wi-Fi client); the stock firewall drops it otherwise (#137).
+# The hotspot's network is 192.168.3.0/24 where bin/lp-subnet has moved it there (services.odex then holds the new
+# DHCP range), else stock's 192.168.0.0/24.
 #   fw.sh        keep (the service)
 #   fw.sh down   take everything out (preuninstall)
 #   fw.sh once   one check, then exit
@@ -82,9 +84,13 @@ add() { # one rule for up(): n counts those in, late those iptables was too busy
     esac
 }
 
+hotnet() { # the hotspot's IPv4 network (see the top)
+    if grep -q -F 192.168.3.254 "$SVC" 2>/dev/null; then print -r -- 192.168.3.0/24; else print -r -- 192.168.0.0/24; fi
+}
+
 up() { # v: fill the chain, then jump to it first; N<v> = the rules in, and the LATE ones the next check is to put in
-    local v=$1 net=192.168.0.0/24 n=0 late=0 pr p ports
-    [ $v = 6 ] && net=fe80::/10
+    local v=$1 net=fe80::/10 n=0 late=0 pr p ports
+    [ $v = 4 ] && net=$(hotnet)
     ipt $v -N $C 2>/dev/null
     ipt $v -F $C
     # replies to the car's own connections: the iPhone's RST from 60542 to an ephemeral port, dropped,

@@ -160,6 +160,15 @@ $SH "$FW" once > /dev/null
 check "no Manager setting, port 0: off" '[ "$(adb)" = 0 ]'
 rm -f "$W/adb_port"
 
+# bin/lp-subnet moved the hotspot to 192.168.3.0/24 (services.odex holds its DHCP range): the IPv4 rules follow it
+$SH "$FW" down
+echo "dex ConnectivitySSID 192.168.3.2 192.168.3.254" > "$EWF_ROOT/system/framework/services.odex"
+$SH "$FW" once > /dev/null
+check "hotspot on 192.168.3.0/24: every IPv4 rule takes it" '[ "$(iptables -S NEM_WPP | grep -c -- "-s 192.168.3.0/24")" = 35 ] && ! iptables -S NEM_WPP | grep -q 192.168.0.0/24'
+check "hotspot on 192.168.3.0/24: IPv6 unchanged" '[ "$(count ip6tables)" = 38 ]'
+$SH "$FW" down
+echo "dex ConnectivitySSID" > "$EWF_ROOT/system/framework/services.odex"
+
 # bin/lp-edit featurexml: DN822 260507 excludes wifihotspot (no AP); EV6 already has it commented
 LP=$ROOT/bin/lp-edit
 printf '%s\n' '-/system/etc/permissions/com.hkmc.software.wifihotspot.xml' '-/system/etc/permissions/com.mobis.welcome.xml' \

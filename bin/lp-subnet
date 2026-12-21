@@ -1,0 +1,137 @@
+#!/system/bin/sh
+# LivePatch exec tool: lp-subnet ap|dhcp <in> <out>. Exit 10 = nothing to change.
+# Moves the projection hotspot from 192.168.0.0/24 to 192.168.3.0/24. Some cars have a wired link of their own on
+# 192.168.0.0/24 (Ioniq 5 USA 260903: eth0 192.168.0.123/24, with nothing at the other end). Its route wins over the
+# hotspot's, so dnsmasq's replies leave through eth0, the phone never gets an address, and wireless Android Auto gives
+# up (STATUS_UNSOLICITED_MESSAGE). CarPlay is not affected: it runs over IPv6 link-local.
+#   ap    framework.odex: the AP's own address, 192.168.0.1 (WifiStateMachine.startTethering)
+#   dhcp  services.odex: the DHCP range, 192.168.0.2 to 192.168.0.254 (Tethering.DHCP_DEFAULT_RANGE)
+# Nothing else in either file uses them, and the Android Auto sink reads wlan0's address for each session.
+# Each address is one string of the dex, changed in place by one digit: nothing in the file moves, and 192.168.3.*
+# sorts where 192.168.0.* did (before 192.168.42/43/49.*). The dex checksum is updated to match. The SHA-1 stays as it
+# is: the odex files after this one in the boot class path, and every app's odex, name this one by it.
+set -f
+kind=$1; in=$2; out=$3
+nl='
+'
+case $kind in
+    ap) olds="192.168.0.1" ;;
+    dhcp) olds="192.168.0.2 192.168.0.254" ;;
+    *) echo "lp-subnet: unknown kind '$kind'"; exit 1 ;;
+esac
+
+# file offset count: the bytes as hex, "hh hh ... " (the unit's hd prints "<offset>: hh ... hh s <sum>" for each
+# 16, then "sum <total>")
+hexat() {
+    local l r= o=$IFS
+    IFS=$nl
+    for l in $(hd -b "$2" -c "$3" "$1" 2>/dev/null); do
+        IFS=' '
+        set -- $l
+        case $1 in *:) shift ;; *) continue ;; esac
+        while [ $# -gt 0 ] && [ "$1" != s ]; do r="$r$1 "; shift; done
+    done
+    IFS=$o
+    print -r -- "$r"
+}
+
+hexs() { # a string of digits and dots, as hexat prints it
+    local s=$1 r= c
+    while [ -n "$s" ]; do
+        c=${s%"${s#?}"}
+        s=${s#?}
+        case $c in [0-9]) r="${r}3$c " ;; .) r="${r}2e " ;; *) return 1 ;; esac
+    done
+    print -r -- "$r"
+}
+
+hx() { # 0-255 as two hex digits
+    local d=0123456789abcdef
+    print -r -- "${d:$(($1 >> 4)):1}${d:$(($1 & 15)):1}"
+}
+
+# Where the dex string $1 starts in $in: the string data item that is exactly $1 (ULEB128 length, the bytes, NUL).
+# Prints nothing if there is none, "many" if there are several, "unreadable" if hd shows no match where grep put one.
+# grep -b gives a match's own offset (GNU) or the offset of the line it is on (the unit's toolbox), so the item is
+# looked for in hd's hex from there.
+item() {
+    local s=$1 str pat l at from size h rest base pre o found= n=0
+    str=$(hexs "$s") || return 1
+    pat="$(hx ${#s}) ${str}00 "
+    for l in $(grep -abo -F "$s" "$in" 2>/dev/null); do
+        at=${l%%:*}
+        case $at in ''|*[!0-9]*) continue ;; esac
+        from=$at
+        [ $from -gt 0 ] && from=$((from - 1))
+        size=1024
+        while :; do
+            h=$(hexat "$in" $from $size)
+            [ "${h#*"$str"}" != "$h" ] && break
+            [ $size -ge 65536 ] && { print -r -- unreadable; return 0; }
+            size=$((size * 4))
+        done
+        rest=$h
+        base=$from
+        while [ "${rest#*"$pat"}" != "$rest" ]; do
+            pre=${rest%%"$pat"*}
+            o=$((base + ${#pre} / 3 + 1))
+            case "$found " in *" $o "*) ;; *) found="$found $o"; n=$((n + 1)) ;; esac
+            rest=${rest#*"$pat"}
+            base=$((o + ${#s} + 1))
+        done
+    done
+    if [ $n -gt 1 ]; then print -r -- many; elif [ $n = 1 ]; then print -r -- ${found# }; fi
+}
+
+fail() { rm -f "$out"; echo "lp-subnet: $*"; exit 1; }
+
+offs=
+nold=0
+nnew=0
+want=0
+for s in $olds; do
+    want=$((want + 1))
+    new=192.168.3.${s#192.168.0.}
+    o=$(item "$s")
+    n=$(item "$new")
+    case "$o$n" in *many*) fail "$in has $s or $new more than once" ;; *unreadable*) fail "$in: no $s where grep found one" ;; esac
+    [ -n "$o" ] && [ -n "$n" ] && fail "$in has both $s and $new"
+    [ -n "$o" ] && { nold=$((nold + 1)); offs="$offs $o"; }
+    [ -n "$n" ] && nnew=$((nnew + 1))
+done
+[ $nold = 0 ] && [ $nnew = $want ] && { echo "lp-subnet: $kind $in: already 192.168.3.0/24"; exit 10; }
+[ $nold = 0 ] && [ $nnew = 0 ] && { echo "lp-subnet: $kind $in: no 192.168.0.0/24 hotspot address"; exit 10; }
+[ $nold = $want ] || fail "$in has only part of the hotspot's addresses ($olds)"
+
+# the dex in the file: after the odex header ("dey\n", the dex's offset at 8), or the whole file ("dex\n")
+set -- $(hexat "$in" 0 12)
+case "$1 $2 $3 $4" in
+    "64 65 79 0a") dex=$((16#${12} << 24 | 16#${11} << 16 | 16#${10} << 8 | 16#$9)) ;;
+    "64 65 78 0a") dex=0 ;;
+    *) fail "$in is not a dex or odex file" ;;
+esac
+set -- $(hexat "$in" $((dex + 8)) 4)
+[ $# = 4 ] || fail "$in: no dex checksum at $((dex + 8))"
+a=$((16#$2 << 8 | 16#$1))
+b=$((16#$4 << 8 | 16#$3))
+set -- $(hexat "$in" $((dex + 32)) 4)
+[ $# = 4 ] || fail "$in: no dex size at $((dex + 32))"
+size=$((16#$4 << 24 | 16#$3 << 16 | 16#$2 << 8 | 16#$1))
+
+rm -f "$out"
+cp "$in" "$out" || fail "cannot write $out"
+# Adler-32 over the dex from its offset 12: a byte going up by d adds d to A, and to B d for each byte from it to the end
+for o in $offs; do
+    p=$((o + 8)) # the third octet's digit: 0 -> 3
+    [ "$(hexat "$out" $p 1)" = "30 " ] || fail "$in: byte $p is not the 0 of 192.168.0."
+    print -n 3 | dd of="$out" bs=1 seek=$p conv=notrunc 2>/dev/null || fail "cannot write $out"
+    a=$(((a + 3) % 65521))
+    b=$(((b + (dex + size - p) % 65521 * 3) % 65521))
+done
+oct() { print -r -- "\\0$((($1 >> 6) & 7))$((($1 >> 3) & 7))$(($1 & 7))"; }
+print -n "$(oct $((a & 255)))$(oct $((a >> 8)))$(oct $((b & 255)))$(oct $((b >> 8)))" |
+    dd of="$out" bs=1 seek=$((dex + 8)) conv=notrunc 2>/dev/null || fail "cannot write $out"
+[ "$(hexat "$out" $((dex + 8)) 4)" = "$(hx $((a & 255))) $(hx $((a >> 8))) $(hx $((b & 255))) $(hx $((b >> 8))) " ] ||
+    fail "$out: the checksum did not take"
+for o in $offs; do [ "$(hexat "$out" $((o + 8)) 1)" = "33 " ] || fail "$out: byte $((o + 8)) did not take"; done
+echo "lp-subnet: $kind $in: 192.168.0.0/24 -> 192.168.3.0/24 ($nold address(es))"
